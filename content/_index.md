@@ -7,13 +7,15 @@ images:
 type: home
 ---
 
-## Current work
+## Research Fellow and PhD Student
 
-- **Research Fellow in Materials Science and Engineering at Cornell University** at [CAPE CryStAL](https://capecrystal.mse.cornell.edu/).
+Materials Science and Engineering at Cornell University, [CAPE CryStAL](https://capecrystal.mse.cornell.edu/).
 
-- Building **Python machine-learning pipelines for crystal-structure classification** from molecular dynamics trajectories. [Project](/project/crystal-classifier/).
+- **Blind crystal-structure determination** from molecular-dynamics self-assembly: recovering unit cells and space groups directly from simulated crystals, with no reference structures given. [Project](/project/crystal-classifier/).
 
-- Modeling **active fluids** using hybrid molecular dynamics + Monte Carlo simulations, and implementing unsupervised ML techniques to label liquid phases.
+- **Inverse design of isotropic pair potentials** that self-assemble a chosen target crystal, such as diamond and hexagonal diamond, combining molecular dynamics with optimization.
+
+- **Homometry and mathematical physics**, and what it reveals about the limits of isotropic pair potentials.
 
 ## I'm also...
 
@@ -23,13 +25,10 @@ type: home
 
 [More complete vitae](/files/george_padilla_resume.pdf).
 
-## Selected projects & notes
+## News
 
-- [Crystal-Structure Classification from MD Self-Assembled Crystals](/project/crystal-classifier/)  
-  Identifying self-assembled crystal structures and grains directly from molecular-dynamics snapshots.
-
-- [Computational Modeling of Active Fluids](/project/active-fluids/)  
-  Molecular dynamics and Monte Carlo simulations of Lennard-Jones binary fluids with particle interconversion.
-
-- [Estimating Pi by Dropping Disks](/blog/pi-disk-drop/)  
-  A small Monte Carlo demo that estimates pi from random disks landing inside an outlined circle.
+<ul class="news-list">
+  <li><span class="news-date">Dec 2026</span><span><a href="/blog/conductivity-limits/">Note on conductivity</a> added.</span></li>
+  <li><span class="news-date">Dec 2026</span><span>Contributed talk accepted @ ACS Spring 2027</span></li>
+  <li class="news-muted"><span class="news-date"></span><span>Indexing started. For anything earlier, please refer to my <a href="/files/george_padilla_resume.pdf">CV</a>.</span></li>
+</ul>
