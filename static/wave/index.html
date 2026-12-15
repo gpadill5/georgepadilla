@@ -10,14 +10,17 @@
   canvas { display: block; }
   #hint {
     position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    font: 13px Menlo, Consolas, monospace; color: #000;
+    font: 13px/1.6 Menlo, Consolas, monospace; color: #000; text-align: center; white-space: pre;
+    text-shadow: 0 0 2px #fff, 0 0 4px #fff, 0 0 6px #fff;   /* a thin halo, no box */
     transition: opacity 0.8s; pointer-events: none;
   }
 </style>
 </head>
 <body>
 <canvas id="c" aria-hidden="true"></canvas>
-<div id="hint">(click to play)</div>
+<div id="hint">(click to play)
+(double tap to skip)
+(triple tap to go back)</div>
 <script>
 (() => {
   // The page opens on a pond of ASCII ripples. When a song starts, its picture
@@ -60,6 +63,10 @@
 
   const canvas = document.getElementById('c'), g = canvas.getContext('2d');
   const hint = document.getElementById('hint');
+  const touch = matchMedia('(pointer: coarse)').matches;
+  if (touch) hint.textContent = hint.textContent.replace('(click', '(tap');
+  // on iPhone, keep playing with the ringer switch on silent (it's music, not a ringtone)
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
   const textLayer = document.createElement('canvas'), tg = textLayer.getContext('2d');
   const colorLayer = document.createElement('canvas'), cg = colorLayer.getContext('2d');
   const sheetLayer = document.createElement('canvas'), sg = sheetLayer.getContext('2d');   // one colour per symbol (jumpAt)
@@ -241,7 +248,7 @@
   [...images, ...accents].forEach(im => im && im.addEventListener(isVideo(im) ? 'loadeddata' : 'load', () => paintPicture()));
 
   function size() {
-    dpr = window.devicePixelRatio || 1;
+    dpr = Math.min(2, window.devicePixelRatio || 1);   // (phones are 3x; 2x is plenty and much faster)
     W = innerWidth; H = innerHeight;
     for (const cv of [canvas, textLayer, colorLayer, picLayer]) {
       cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
@@ -336,8 +343,19 @@
   const DISSOLVE_S = 6;        // seconds before a song ends that its picture starts to melt
   let pictureAmt = 0;          // 0 = waves, 1 = picture
 
-  function nextTrack() {
-    const i = current = drawTrack();
+  // songs already played, latest last, for going back
+  const played = [];
+  function nextTrack(back) {
+    let i;
+    if (back && played.length) {
+      i = played.pop();
+      bag = bag.filter(k => k !== i);
+      bag.push(current);               // the song we left comes up again next
+    } else {
+      played.push(current);
+      i = drawTrack();
+    }
+    current = i;
     findBeats(i); lastCT = -1;
     crests.length = 0; waveIn = 0;   // (the last picture has melted away by now)
     media.src = TRACKS[i].audio;
@@ -388,17 +406,19 @@
 
   media.addEventListener('ended', () => { skipping = false; media.volume = 1; nextTrack(); media.play(); });
 
-  // double tap / double click: dissolve quickly, fading the song out, then the next song
+  // double tap: dissolve quickly, fading the song out, then the next song;
+  // triple tap: the same, back to the song before
   const SKIP_S = 1.2;
-  let skipping = false;
-  function skip() {
+  let skipping = false, skipBack = false;
+  function skip(back) {
     if (!started || skipping) return;
-    skipping = true;
+    if (back && !played.length) { media.currentTime = 0; return; }   // nothing before: start this one over
+    skipping = true; skipBack = !!back;
   }
   function finishSkip() {
     skipping = false;
     media.volume = 1;
-    nextTrack();
+    nextTrack(skipBack);
     actx.resume(); media.play(); playing = true;
     hint.style.opacity = 0;
   }
@@ -409,9 +429,15 @@
     hint.style.opacity = playing ? 0 : 1;
   }
 
-  // one tap plays / pauses (after a short wait, in case it's a double tap); two skip
+  // one tap plays / pauses, two skip, three go back (each acted on once the taps stop)
   const DOUBLE_MS = 300;
-  let lastTap = 0, tapTimer = 0, ignoreUntil = 0;
+  let taps = 0, tapTimer = 0, ignoreUntil = 0;
+  function tapsDone() {
+    const n = taps; taps = 0;
+    if (n === 1) toggle();
+    else if (n === 2) skip(false);
+    else skip(true);
+  }
   addEventListener('click', () => {
     const now = performance.now();
     if (now < ignoreUntil) return;
@@ -429,13 +455,9 @@
       ignoreUntil = now + DOUBLE_MS;  // so a double tap here doesn't also skip
       return;
     }
-    if (now - lastTap < DOUBLE_MS) {
-      clearTimeout(tapTimer); lastTap = 0;
-      skip();
-      return;
-    }
-    lastTap = now;
-    tapTimer = setTimeout(toggle, DOUBLE_MS);
+    taps++;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(tapsDone, DOUBLE_MS);
   });
 
   // average spectrum level (0..1) between two frequencies in Hz
