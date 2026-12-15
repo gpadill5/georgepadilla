@@ -7,6 +7,7 @@ show_author_byline: false
 show_post_date: true
 show_post_thumbnail: false
 layout: single
+draft: true
 ---
 
 **Introduction.** This idea came from my research on self-assembly simulations and crystallography, where I stumbled upon a class of crystals called homometric crystals: distinct structures with the same set of interatomic vectors, and therefore identical diffraction patterns (Patterson noticed these in 1939). An isotropic pair potential sees a structure only through its pair distances, so it cannot tell two homometric crystals apart. That made me wonder what else correlation data cannot see. Conductivity turned out to be a place where the question has an exact answer.

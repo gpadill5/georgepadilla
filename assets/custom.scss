@@ -237,8 +237,9 @@ body {
 
 .home-about-copy .news-date {
   color: #666;
-  flex: 0 0 4.5rem;
+  flex: 0 0 6.5rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .home-about-copy .news-list li.news-muted,
@@ -256,7 +257,7 @@ body {
 
 .home-about-copy a {
   color: #2d83b9;
-  font-weight: 600;
+  font-weight: 400;
   text-decoration: none;
 }
 
