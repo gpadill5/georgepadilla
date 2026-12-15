@@ -27,6 +27,8 @@
   // Near the song's end the picture dissolves back into waves, and the next song's
   // picture assembles in its place.
   //
+  // Optional per track: jumpAt (seconds): from then on the picture is a sheet that the
+  // kick drum sets rolling: every beat sends a crest sweeping across it (see "the sheet").
   // Optional per track: accent is a transparent PNG (same size as the picture) whose
   // opaque pixels are drawn with dense symbols in accentColor, for thin details
   // (like a tattoo) that would otherwise vanish at symbol size.
@@ -37,45 +39,88 @@
       accent: 'tracks/position-famous-accent.png', accentColor: '#b4554a' },
     { title: 'Power Trip - Jennie', audio: 'tracks/power-trip.mp3', image: 'tracks/power-trip.webp' },
     { title: 'Dorephin Shopping Center - Azikazin Magic World', audio: 'tracks/dorephin.mp3', image: 'tracks/dorephin.webp' },
+    // from 2:42 the picture is a sheet, and every kick rolls a crest across it
+    { title: 'Lovefield - underscores', audio: 'tracks/lovefield.mp3', image: 'tracks/lovefield.webp', jumpAt: 162 },
+    { title: 'Misplace ★ - Jane Remover', audio: 'tracks/misplace.mp3', image: 'tracks/misplace.webp' },
+    // a music video instead of a cover: its frames are the picture, kept in time with the song
+    { title: '水槽 × r-906 - ハルシネイション', audio: 'tracks/hallucination.m4a', video: 'tracks/hallucination.mp4' },
   ];
 
   // symbol size: as small as 4px, but big screens get slightly larger symbols so the
   // number of symbols (and the work per frame) stays about the same in any window
-  const MIN_FONT_PX = 4, MAX_CELLS = 120000;
+  const MIN_FONT_PX = 5.5, MAX_CELLS = 75000;
   const fontFor = px => `${px}px Menlo, Consolas, "Courier New", monospace`;
   let FONT_PX = MIN_FONT_PX;
   const SIGN_FONT = '300 15px "Helvetica Neue", Helvetica, Arial, sans-serif';
-  const SIGN_INSET = 16;       // distance of the title's path from the screen edge
-  const CORNER = 70;           // wide corners so the title turns smoothly
+  const BAND = 22;             // width of the white band along the screen edge
+  const SIGN_INSET = BAND / 2; // the title runs down the middle of that band
+  const CORNER = 28;           // corner radius of the title's path: wide enough that letters
+                               // turning the corner don't crowd into each other
   const RAMP = ' .:-=+*#%@';
 
   const canvas = document.getElementById('c'), g = canvas.getContext('2d');
   const hint = document.getElementById('hint');
   const textLayer = document.createElement('canvas'), tg = textLayer.getContext('2d');
   const colorLayer = document.createElement('canvas'), cg = colorLayer.getContext('2d');
+  const sheetLayer = document.createElement('canvas'), sg = sheetLayer.getContext('2d');   // one colour per symbol (jumpAt)
   const picLayer = document.createElement('canvas'), pg = picLayer.getContext('2d');
   const lumLayer = document.createElement('canvas'), lg = lumLayer.getContext('2d', { willReadFrequently: true });
   let W, H, dpr, cols, rows, cw, ch;
   let lum = new Float32Array(0);   // picture brightness per character cell, 0..1
   let picMask = new Float32Array(0);   // 1 inside the picture, fading to 0 at its inner edges
   let picRect = [0, 0, 0, 0];      // where the picture sits on screen (CSS px): x, y, w, h
+  // for the sheet (jumpAt): the picture's colour per cell (RGBA), and how far each may brighten
+  let cellRGB = new Uint8ClampedArray(0), cellHead = new Float32Array(0);
+  let sheetImg = null;             // the sheet's colours this frame, one pixel per cell
 
   const load = src => { if (!src) return null; const im = new Image(); im.src = src; return im; };
-  const images = TRACKS.map(t => load(t.image));
+  // a video's file is only fetched once its song comes up (see showVideo)
+  const loadVideo = src => {
+    if (!src) return null;
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'none'; v.dataset.src = src;
+    return v;
+  };
+  const images = TRACKS.map(t => t.video ? loadVideo(t.video) : load(t.image));
   const accents = TRACKS.map(t => load(t.accent));
-  const ready = im => im && im.complete && im.naturalWidth;
-  let current = Math.floor(Math.random() * TRACKS.length);   // the first song, picked at random
+  const isVideo = im => im instanceof HTMLVideoElement;
+  const dims = im => isVideo(im) ? [im.videoWidth, im.videoHeight] : [im.naturalWidth, im.naturalHeight];
+  const ready = im => im && (isVideo(im) ? im.readyState >= 2 && im.videoWidth : im.complete && im.naturalWidth);
+  function showVideo(i) {
+    const v = images[i];
+    if (!isVideo(v) || v.src) return;
+    v.preload = 'auto'; v.src = v.dataset.src;
+  }
+  // Songs come from a shuffled bag: each plays once (finished or skipped) before any
+  // repeats, and a new bag never starts with the song that just played.
+  let bag = [], current = -1;
+  function drawTrack() {
+    if (!bag.length) {
+      bag = TRACKS.map((_, i) => i);
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
+      const last = bag.length - 1;   // songs are taken from the end
+      if (last > 0 && bag[last] === current) [bag[0], bag[last]] = [bag[last], bag[0]];
+    }
+    return bag.pop();
+  }
+  current = drawTrack();
+  showVideo(current);
   let started = false;         // has a song been started?
   let colorAmt = 0;            // 0 = black symbols, 1 = picture colours
 
   // where the picture goes in a w x h area: filling it, centred, like object-fit: cover
   function fit(w, h, im) {
-    const s = Math.max(w / im.naturalWidth, h / im.naturalHeight);
-    const iw = im.naturalWidth * s, ih = im.naturalHeight * s;
+    const [nw, nh] = dims(im);
+    const s = Math.max(w / nw, h / nh);
+    const iw = nw * s, ih = nh * s;
     return [(w - iw) / 2, (h - ih) / 2, iw, ih];
   }
   const place = (ctx, w, h, im) => ctx.drawImage(im, ...fit(w, h, im));
 
+  const PIC_FILTER = 'saturate(1.9) brightness(0.8) contrast(1.3)';   // the picture's colours, deepened
   const CHROMA_INK = 0.55;     // how much strong colour adds density
   const DETAIL = 3.2;           // how strongly local contrast is boosted (1 = none)
   // separable box blur of a cols x rows array
@@ -100,6 +145,7 @@
     pg.clearRect(0, 0, picLayer.width, picLayer.height);
     lum = new Float32Array(cols * rows).fill(1);
     picMask = new Float32Array(cols * rows);
+    cellRGB = new Uint8ClampedArray(0);
     if (!ready(im)) return;
 
     // which cells the picture covers; it fades into the pond along any edge that
@@ -120,7 +166,7 @@
     }
 
     // slightly deeper colours so pale areas still read against white
-    pg.filter = 'saturate(1.35) brightness(0.82) contrast(1.1)';
+    pg.filter = PIC_FILTER;
     place(pg, picLayer.width, picLayer.height, im);
     pg.filter = 'none';
     // brightness per cell: draw the picture at one pixel per character, in screen space
@@ -135,12 +181,34 @@
       const chroma = (Math.max(R, G, B) - Math.min(R, G, B)) / 255;
       lum[i] = Math.max(0, (0.299 * R + 0.587 * G + 0.114 * B) / 255 - CHROMA_INK * chroma);
     }
+    // auto levels: spread this picture's own range (2nd..98th percentile) over all the
+    // symbols, so a dark photo doesn't become one solid block (bright ones barely change)
+    {
+      const sorted = Float32Array.from(lum).sort();
+      const lo = sorted[Math.floor(0.02 * sorted.length)], hi = sorted[Math.floor(0.98 * sorted.length)];
+      if (hi - lo > 0.05) for (let i = 0; i < cols * rows; i++) lum[i] = Math.min(1, Math.max(0, (lum[i] - lo) / (hi - lo)));
+    }
     // local contrast: exaggerate small differences from the surroundings, so pale
     // details (like light lettering on a light sky) still stand out in symbols
     const RAD = Math.max(2, Math.round(cols / 90));
     const blur = boxBlur(lum, cols, rows, RAD);
     for (let i = 0; i < cols * rows; i++) {
       lum[i] = Math.min(1, Math.max(0, blur[i] + DETAIL * (lum[i] - blur[i])));
+    }
+
+    // a song with a sheet also needs the picture's colour per cell, so the colours can move
+    // with the sheet; and how far each may brighten in its light before it pales toward white
+    const sheetSong = TRACKS[current].jumpAt != null;
+    if (sheetSong) {
+      lg.clearRect(0, 0, W, H);
+      lg.filter = PIC_FILTER;
+      place(lg, W, H, im);
+      lg.filter = 'none';
+      cellRGB = lg.getImageData(0, 0, cols, rows).data;
+      cellHead = new Float32Array(cols * rows);
+      for (let i = 0, q = 0; i < cols * rows; i++, q += 4) {
+        cellHead[i] = Math.max(1, 170 / Math.max(1, cellRGB[q], cellRGB[q + 1], cellRGB[q + 2]));
+      }
     }
 
     // accent: dense symbols, and its colour painted into the picture
@@ -150,6 +218,16 @@
       place(lg, W, H, ac);
       const apx = lg.getImageData(0, 0, cols, rows).data;
       for (let i = 0; i < cols * rows; i++) if (apx[4 * i + 3] > 50) lum[i] = Math.min(lum[i], 0.04);
+      if (sheetSong) {
+        lg.setTransform(1, 0, 0, 1, 0, 0);
+        lg.fillStyle = TRACKS[current].accentColor || '#000';
+        lg.fillRect(0, 0, 1, 1);
+        const rgb = lg.getImageData(0, 0, 1, 1).data;
+        for (let q = 0; q < apx.length; q += 4) {
+          const a = apx[q + 3] / 255;
+          for (let k = 0; k < 3; k++) cellRGB[q + k] += a * (rgb[k] - cellRGB[q + k]);
+        }
+      }
       const tint = document.createElement('canvas');
       tint.width = picLayer.width; tint.height = picLayer.height;
       const tc = tint.getContext('2d');
@@ -160,7 +238,7 @@
       pg.drawImage(tint, 0, 0);
     }
   }
-  [...images, ...accents].forEach(im => im && im.addEventListener('load', () => paintPicture()));
+  [...images, ...accents].forEach(im => im && im.addEventListener(isVideo(im) ? 'loadeddata' : 'load', () => paintPicture()));
 
   function size() {
     dpr = window.devicePixelRatio || 1;
@@ -175,6 +253,9 @@
     cw = tg.measureText('M').width; ch = FONT_PX;
     cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
     scaleX = 64 / Math.max(80, cols);
+    sheetLayer.width = cols; sheetLayer.height = rows;
+    sheetImg = sg.createImageData(cols, rows);
+    new Uint32Array(sheetImg.data.buffer).fill(0xff000000);   // opaque
     paintPicture();
     layoutSign();
   }
@@ -223,10 +304,12 @@
     // semi-opaque band behind the title, following the same rounded path
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.globalAlpha = 0.72 * signAmt;
-    g.strokeStyle = '#fff'; g.lineWidth = 22;
+    // (flush with the screen edge; only its inner edge rounds to follow the title)
+    g.fillStyle = '#fff';
     g.beginPath();
-    g.roundRect(SIGN_INSET, SIGN_INSET, W - 2 * SIGN_INSET, H - 2 * SIGN_INSET, CORNER);
-    g.stroke();
+    g.rect(0, 0, W, H);
+    g.roundRect(BAND, BAND, W - 2 * BAND, H - 2 * BAND, CORNER - BAND / 2);
+    g.fill('evenodd');
     g.font = SIGN_FONT; g.fillStyle = '#000'; g.textBaseline = 'middle';
     g.globalAlpha = signAmt;
     let s = signOffset;
@@ -254,13 +337,55 @@
   let pictureAmt = 0;          // 0 = waves, 1 = picture
 
   function nextTrack() {
-    let i = Math.floor(Math.random() * TRACKS.length);
-    if (TRACKS.length > 1 && i === current) i = (i + 1) % TRACKS.length;
-    current = i;
+    const i = current = drawTrack();
+    findBeats(i); lastCT = -1;
+    crests.length = 0; waveIn = 0;   // (the last picture has melted away by now)
     media.src = TRACKS[i].audio;
+    showVideo(i);
     paintPicture();
     layoutSign();
   }
+  // Beats for songs with jumpAt: found once, ahead of time, from the song's bass
+  // (below 150 Hz) -- each kick is a sharp jump in bass energy, clearly above its
+  // surroundings. Strength is 0..1.
+  const beats = {};               // track index -> { t: [...], s: [...] }
+  let beatIdx = 0, lastCT = -1;
+  let waveIn = 0;                 // how far the sheet has built in, 0..1
+  async function findBeats(i) {
+    if (TRACKS[i].jumpAt == null || beats[i]) return;
+    beats[i] = { t: new Float32Array(0), s: new Float32Array(0) };
+    try {
+      const buf = await (await fetch(TRACKS[i].audio)).arrayBuffer();
+      const au = await new OfflineAudioContext(1, 44100, 44100).decodeAudioData(buf);
+      const sr = au.sampleRate, N = au.length;
+      const oc = new OfflineAudioContext(1, N, sr), src = oc.createBufferSource(), lp = oc.createBiquadFilter();
+      src.buffer = au; lp.type = 'lowpass'; lp.frequency.value = 150;
+      src.connect(lp); lp.connect(oc.destination); src.start();
+      const bass = (await oc.startRendering()).getChannelData(0);
+      const hop = 512, nF = Math.floor(N / hop), fps = sr / hop, e = new Float32Array(nF);
+      let eMax = 0;
+      for (let f = 0; f < nF; f++) {
+        let a = 0;
+        for (let j = f * hop; j < (f + 1) * hop; j++) a += bass[j] * bass[j];
+        e[f] = a / hop; if (e[f] > eMax) eMax = e[f];
+      }
+      const eps = 1e-3 * eMax, od = new Float32Array(nF);
+      for (let f = 2; f < nF; f++) od[f] = Math.max(0, Math.log(e[f] + eps) - Math.log(Math.min(e[f - 1], e[f - 2]) + eps));
+      const w = Math.round(0.1 * fps), w1 = Math.round(fps), kt = [], ks = [];
+      for (let f = w; f < nF - w; f++) {
+        let top = true;
+        for (let q = f - w; q <= f + w; q++) if (od[q] > od[f]) { top = false; break; }
+        if (!top) continue;
+        let m = 0, m2 = 0, n = 0;
+        for (let q = Math.max(0, f - w1); q < Math.min(nF, f + w1); q++) { m += od[q]; m2 += od[q] * od[q]; n++; }
+        m /= n;
+        if (od[f] > 0.35 && od[f] > m + 1.2 * Math.sqrt(Math.max(0, m2 / n - m * m))) { kt.push(f / fps); ks.push(od[f]); }
+      }
+      const ref = [...ks].sort((a, b) => a - b)[Math.floor(0.9 * ks.length)] || 1;
+      beats[i] = { t: Float32Array.from(kt), s: Float32Array.from(ks, v => Math.min(1, v / ref)) };
+    } catch (err) { /* no beats: the song just doesn't hop */ }
+  }
+
   media.addEventListener('ended', () => { skipping = false; media.volume = 1; nextTrack(); media.play(); });
 
   // double tap / double click: dissolve quickly, fading the song out, then the next song
@@ -298,6 +423,7 @@
       actx.createMediaElementSource(media).connect(analyser);
       analyser.connect(actx.destination);
       media.src = TRACKS[current].audio;
+      findBeats(current);
       started = true;
       toggle();                       // the very first tap starts right away
       ignoreUntil = now + DOUBLE_MS;  // so a double tap here doesn't also skip
@@ -354,12 +480,156 @@
     }
   }
 
+  // ---------------------------------------------------------------- the sheet (jumpAt)
+  // From jumpAt on, the picture is a sheet that the kick drum sets rolling. Between beats it
+  // only swells gently. Every beat launches a crest: a long band, gently bowed, that bursts
+  // in from one edge and rolls across, lifting the picture toward the viewer -- magnified
+  // under it, in bolder symbols, its leading face lit and its back softly shadowed -- with
+  // a short trail of smaller ripples. Stronger kicks roll taller and faster, crests that
+  // meet add up, and each bar's crests come from a new side. It is all done with the
+  // picture's own symbols and colours: the sheet moves where each symbol samples the
+  // picture, and its light and shade brighten or darken the symbol's colour.
+  // Lengths are in U, half the screen's diagonal.
+  const SH = {
+    lens: 0.0042,        // how strongly lifted parts magnify the picture
+    pop: 0,              // lifted parts also spread out from the middle, as if nearer the viewer
+    bold: 0.3,           // extra ink at a crest's full height
+    lit: 0.55,           // colour brightening on a lit face
+    shade: 0.4,          // colour darkening in shadow
+    decay: 1.1,          // seconds for a crest to lose most of its height
+    swell: 0.12,         // height of the gentle swell between beats
+  };
+  // a crest's profile across its band (xi, in U; > 0 is ahead of it): height, the slope of
+  // the lens, and light (> 0) or shade (< 0), looked up from tables
+  const XI0 = -0.62, XI1 = 0.42, LUT_N = 1024, LUT_K = LUT_N / (XI1 - XI0);
+  const PH = new Float32Array(LUT_N), PD = new Float32Array(LUT_N), PL = new Float32Array(LUT_N);
+  {
+    const sech2 = x => 1 / Math.cosh(x) ** 2;
+    const WF = 0.075, WB = 0.12, WL = 0.15;  // steep leading face, gentler back; the lens is broader
+    const trail = xi => {                    // the wake of smaller ripples behind the crest
+      const z = -xi - 0.12, on = Math.min(1, z / 0.06);
+      return z <= 0 ? 0 : -0.1 * Math.sin(2 * Math.PI * z / 0.12) * Math.exp(-z / 0.14) * on * on * (3 - 2 * on);
+    };
+    const height = xi => sech2(xi / (xi > 0 ? WF : WB)) + trail(xi);
+    const lens = xi => sech2(xi / (xi > 0 ? WL : 1.25 * WL)) + 0.35 * trail(xi);
+    const e = 1e-4, lightK = -WF / 0.77 / (2 * e);   // the steepest leading face gets light 1
+    for (let n = 0; n < LUT_N; n++) {
+      const xi = XI0 + (n + 0.5) / LUT_K;
+      PH[n] = height(xi);
+      PD[n] = (lens(xi + e) - lens(xi - e)) / (2 * e);
+      PL[n] = lightK * (height(xi + e) - height(xi - e));
+    }
+  }
+
+  const crests = [];     // rolling crests: {tb, a0, v, dx, dy, bend, p0, pEnd, a, p}
+  let sheetBeats = 0;    // strong beats since the sheet began, counted into bars of four
+  function launchCrest(tb, s) {
+    if (s > 0.6) sheetBeats++;
+    const bar = sheetBeats >> 2, beat = sheetBeats & 3;
+    // each bar's crests come from about the opposite side to the last bar's, turned a
+    // little, and fan out slightly beat by beat
+    const th = 0.35 + bar * (Math.PI + 0.6) + (beat - 1.5) * 0.08;
+    const dx = Math.cos(th), dy = Math.sin(th), U = Math.hypot(W, H) / 2;
+    const E = (W * Math.abs(dx) + H * Math.abs(dy)) / (2 * U);   // half the screen, along its way
+    const Q = (W * Math.abs(dy) + H * Math.abs(dx)) / (2 * U);   // and along the crest
+    const bend = (bar & 1 ? -0.07 : 0.07) / (Q * Q);              // its ends bowed back (or ahead) by 0.07
+    crests.push({ tb, a0: 1.1 * s ** 1.6, v: 0.75 + 0.6 * s, dx, dy, bend,
+                  p0: -E - 0.05 - Math.max(0, -bend) * Q * Q,      // starting just off screen
+                  pEnd: E - XI0 + Math.max(0, bend) * Q * Q, a: 0, p: 0 });
+    if (crests.length > 12) crests.shift();
+  }
+
+  // The sheet's shape, on a half-res grid like the pond (point i, j is cell 2i, 2j): extra
+  // ink where it is lifted (SZ), where each symbol samples the picture, as an offset in
+  // cells (SX, SY), and the light's factor on its colour (SF).
+  let SZ = new Float32Array(0), SX = SZ, SY = SZ, SF = SZ, swS = SZ, swC = SZ;
+  const SWELL = [[0.5, 1.15, 0.9, 1], [2.4, 0.8, -1.3, 0.6]];   // angle, length, speed, size
+  const SW_LX = -0.77, SW_LY = -0.64;                            // the swell is lit from the upper left
+  function shapeSheet(t, ct, gc, gr) {
+    const n = gc * gr;
+    if (SZ.length !== n) {
+      SZ = new Float32Array(n); SX = new Float32Array(n); SY = new Float32Array(n); SF = new Float32Array(n);
+      swS = new Float32Array(gc); swC = new Float32Array(gc);
+    }
+    const U = Math.hypot(W, H) / 2, du = 2 * cw / U, dv = 2 * ch / U;
+    const u0 = (0.5 * cw - W / 2) / U, v0 = (0.5 * ch - H / 2) / U;
+    // the swell: long, slow waves (sin(a + b) from a part per column and a part per row)
+    SZ.fill(0); SX.fill(0); SY.fill(0); SF.fill(0);
+    for (const [ang, len, speed, size] of SWELL) {
+      const K = 2 * Math.PI / len, kx = K * Math.cos(ang), ky = K * Math.sin(ang);
+      const A = size * SH.swell * waveIn, lit = -0.35 * (kx * SW_LX + ky * SW_LY);
+      for (let i = 0; i < gc; i++) {
+        const a = kx * (u0 + i * du) - speed * t;
+        swS[i] = Math.sin(a); swC[i] = Math.cos(a);
+      }
+      for (let j = 0, g = 0; j < gr; j++) {
+        const b = ky * (v0 + j * dv), sb = Math.sin(b), cb = Math.cos(b);
+        for (let i = 0; i < gc; i++, g++) {
+          const sn = A * (swS[i] * cb + swC[i] * sb), cs = A * (swC[i] * cb - swS[i] * sb);
+          SZ[g] += sn; SX[g] += kx * cs; SY[g] += ky * cs; SF[g] += lit * cs;
+        }
+      }
+    }
+    // the crests: each launched by a beat, bursting in and then rolling across as it fades
+    for (let m = crests.length - 1; m >= 0; m--) {
+      const cr = crests[m], tau = Math.max(0, ct - cr.tb);
+      cr.a = waveIn * cr.a0 * (1 - Math.exp(-tau / 0.04)) * Math.exp(-tau / SH.decay);
+      cr.p = cr.p0 + cr.v * (tau + 0.24 * (1 - Math.exp(-tau / 0.12)));
+      if (cr.p > cr.pEnd) crests.splice(m, 1);
+    }
+    for (const cr of crests) {
+      const a = cr.a, dx = cr.dx, dy = cr.dy, bend = cr.bend, b2 = 2 * bend;
+      if (a < 0.003) continue;
+      for (let j = 0, g = 0; j < gr; j++) {
+        const v = v0 + j * dv, sv = v * dy - cr.p - XI0, qv = v * dx;
+        for (let i = 0; i < gc; i++, g++) {
+          const u = u0 + i * du, q = qv - u * dy;          // along the crest
+          const li = (u * dx + sv + bend * q * q) * LUT_K;  // across it
+          if (li < 0 || li >= LUT_N) continue;
+          const k = li | 0, sl = a * PD[k], gq = b2 * q;
+          SZ[g] += a * PH[k];
+          SX[g] += sl * (dx - gq * dy); SY[g] += sl * (dy + gq * dx);
+          SF[g] += a * PL[k];
+        }
+      }
+    }
+    // into ink, offsets and colour
+    const lx = SH.lens * U / cw, ly = SH.lens * U / ch, px = SH.pop * U / cw, py = SH.pop * U / ch;
+    for (let j = 0, g = 0; j < gr; j++) {
+      const v = v0 + j * dv;
+      for (let i = 0; i < gc; i++, g++) {
+        const z = SZ[g], lt = SF[g];
+        SX[g] = lx * SX[g] - px * (u0 + i * du) * z;
+        SY[g] = ly * SY[g] - py * v * z;
+        SZ[g] = z > 0 ? Math.min(0.9, SH.bold * z) : 0;
+        SF[g] = lt > 0 ? 1 + SH.lit * Math.min(lt, 1.5) : 1 + SH.shade * Math.max(lt, -1.25);
+      }
+    }
+  }
+
   let bassS = 0, levelS = 0, prev = 0;
   const acc = [0, 0];
   let pondGrid = new Float32Array(0);
+  let RZ = new Float32Array(0), RX = RZ, RY = RZ, RF = RZ;   // the sheet along one row of cells
+
+  // a music video plays along with its song (muted; the sound is the song), and its
+  // current frame becomes the picture a dozen or so times a second
+  let lastVideoPaint = -1;
+  function syncVideo(t) {
+    images.forEach((v, i) => { if (isVideo(v) && i !== current && !v.paused) v.pause(); });
+    const v = images[current];
+    if (!isVideo(v) || !v.src) return;
+    if (media.paused) { if (!v.paused) v.pause(); }
+    else {
+      if (Math.abs(v.currentTime - media.currentTime) > 0.25) v.currentTime = media.currentTime;
+      if (v.paused) v.play().catch(() => {});
+    }
+    if (ready(v) && t - lastVideoPaint > 1 / 15) { lastVideoPaint = t; paintPicture(); }
+  }
 
   function frame(ms) {
     const t = ms / 1000, dt = Math.min(0.1, t - prev); prev = t;
+    syncVideo(t);
     const sy = scaleX * ch / cw;
     if (order.length !== cols * rows) makeOrder();
 
@@ -402,6 +672,27 @@
     const srcs = [0, 1].map(k => [14 * Math.sin(0.13 * t + k * 3.1), 8 * Math.cos(0.09 * t + k * 2.3)]);
     const A = 1.6 + 1.4 * bassS;
     const shimmer = 0.05 + 0.06 * levelS;      // gentle movement, a bit livelier when loud
+    // the sheet, for songs that have one: from jumpAt on, every beat launches a crest
+    const bt = beats[current], jumpAt = TRACKS[current].jumpAt;
+    if (bt && playing && jumpAt != null) {
+      const ct = media.currentTime;
+      if (ct < lastCT || ct - lastCT > 1) {            // a seek or a new song: find our place
+        beatIdx = 0;
+        while (beatIdx < bt.t.length && bt.t[beatIdx] < ct) beatIdx++;
+        crests.length = 0;
+      }
+      while (beatIdx < bt.t.length && bt.t[beatIdx] <= ct) {
+        // (a crest whose beat fell between frames still starts, already on its way)
+        if (bt.t[beatIdx] >= jumpAt && ct - bt.t[beatIdx] < 1) launchCrest(bt.t[beatIdx], bt.s[beatIdx]);
+        beatIdx++;
+      }
+      lastCT = ct;
+    }
+    // it builds in over a second or two once its time comes
+    const waveOn = jumpAt != null && playing && media.currentTime >= jumpAt ? 1 : 0;
+    waveIn = follow(waveIn, waveOn, dt, 1.4, 2);
+    const sheetOn = waveIn > 0.002 && cellRGB.length === 4 * cols * rows;
+
     // how far the assembling front has spread (eased in and out)
     const front = pictureAmt * pictureAmt * (3 - 2 * pictureAmt) * 1.75 - 0.05;
 
@@ -433,12 +724,31 @@
         }
       }
     }
+    if (sheetOn) shapeSheet(t, media.currentTime, gc, gr);
 
-    // 1. draw the symbols in black
+    // 1. draw the symbols in black (and with the sheet on, work out each one's colour)
     tg.clearRect(0, 0, W, H);
+    const CD = sheetOn ? sheetImg.data : null, cMax = cols - 0.001, rMax = rows - 0.001;
+    if (sheetOn && RZ.length !== cols + 2) {
+      RZ = new Float32Array(cols + 2); RX = new Float32Array(cols + 2);
+      RY = new Float32Array(cols + 2); RF = new Float32Array(cols + 2);
+    }
     for (let r = 0; r < rows; r++) {
       const y = (r - rows / 2) * sy;
       const j = r >> 1, fy = (r & 1) * 0.5;
+      if (sheetOn) {
+        // this row of the sheet, from the grid
+        const a = j * gc, b = a + gc, fy0 = 1 - fy;
+        let z0 = fy0 * SZ[a] + fy * SZ[b], x0 = fy0 * SX[a] + fy * SX[b];
+        let y0 = fy0 * SY[a] + fy * SY[b], f0 = fy0 * SF[a] + fy * SF[b];
+        for (let c = 0, i = a + 1; c < cols; c += 2, i++) {
+          const z1 = fy0 * SZ[i] + fy * SZ[i + gc], x1 = fy0 * SX[i] + fy * SX[i + gc];
+          const y1 = fy0 * SY[i] + fy * SY[i + gc], f1 = fy0 * SF[i] + fy * SF[i + gc];
+          RZ[c] = z0; RZ[c + 1] = 0.5 * (z0 + z1); RX[c] = x0; RX[c + 1] = 0.5 * (x0 + x1);
+          RY[c] = y0; RY[c + 1] = 0.5 * (y0 + y1); RF[c] = f0; RF[c + 1] = 0.5 * (f0 + f1);
+          z0 = z1; x0 = x1; y0 = y1; f0 = f1;
+        }
+      }
       let s = '';
       for (let c = 0; c < cols; c++) {
         const x = (c - cols / 2) * scaleX;
@@ -455,13 +765,28 @@
                           fy * ((1 - fx) * pondGrid[g1] + fx * pondGrid[g1 + 1]);
           ink += (1 - k) * pondInk;
         }
+        let pl;                                  // the picture's brightness where this symbol shows it
+        if (sheetOn) {
+          // the sheet moves where this symbol samples the picture (magnified where it is lifted)
+          let sx = c + RX[c] + 0.5, sz = r + RY[c] + 0.5;
+          sx = sx < 0 ? 0 : sx > cMax ? cMax : sx;
+          sz = sz < 0 ? 0 : sz > rMax ? rMax : sz;
+          const ci = (sz | 0) * cols + (sx | 0), q = ci << 2, o = idx << 2;
+          pl = lum[ci] * (1 - RZ[c]);            // lifted parts in bolder symbols
+          // and its colour, in the sheet's light or shade (never paling to white)
+          let f = RF[c];
+          if (f > cellHead[ci]) f = cellHead[ci];
+          CD[o] = f * cellRGB[q]; CD[o + 1] = f * cellRGB[q + 1]; CD[o + 2] = f * cellRGB[q + 2];
+        } else {
+          pl = lum[idx];
+        }
         if (k > 0) {
           // picture: dense symbols where it is dark
-          let p = 1 - lum[idx];
+          let p = 1 - pl;
           // gentle shimmer, mostly in the darker symbols so pale areas stay calm
           p += shimmer * (0.25 + 0.75 * p) * (Math.sin(0.9 * x + 0.5 * y - 2.1 * t) * Math.sin(0.6 * y - 0.4 * x + 1.7 * t));
           // stretch the tones a little, and keep pale areas from going near-white
-          p = 0.2 + 0.8 * Math.min(1, Math.max(0, (p - 0.08) * 1.35));
+          p = 0.27 + 0.73 * Math.min(1, Math.max(0, (p - 0.08) * 1.45));
           ink += k * p;
         }
         s += RAMP[Math.min(RAMP.length - 1, Math.floor(ink * RAMP.length))];
@@ -491,7 +816,17 @@
       cg.globalCompositeOperation = 'copy';
       cg.drawImage(textLayer, 0, 0);
       cg.globalCompositeOperation = 'source-in';
-      cg.drawImage(picLayer, 0, 0);
+      // with the sheet on, the colours move with it: one per symbol, worked out above
+      // (taking over from the still picture as the sheet begins)
+      const mix = sheetOn ? Math.min(1, 5 * waveIn) : 0;
+      if (mix < 1) cg.drawImage(picLayer, 0, 0);
+      if (mix > 0) {
+        sg.putImageData(sheetImg, 0, 0);
+        if (mix < 1) { cg.globalCompositeOperation = 'source-atop'; cg.globalAlpha = mix; }
+        cg.imageSmoothingEnabled = false;
+        cg.drawImage(sheetLayer, 0, 0, cols * cw * dpr, rows * ch * dpr);
+        cg.imageSmoothingEnabled = true; cg.globalAlpha = 1;
+      }
       g.globalAlpha = colorAmt;
       g.drawImage(colorLayer, 0, 0);
     }
