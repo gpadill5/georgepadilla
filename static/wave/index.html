@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>~</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; overflow: hidden; cursor: pointer;
+               touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; }
+  #hint {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    font: 13px Menlo, Consolas, monospace; color: #000;
+    transition: opacity 0.8s; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" aria-hidden="true"></canvas>
+<div id="hint">(click to play)</div>
+<script>
+(() => {
+  // The page opens on a pond of ASCII ripples. When a song starts, its picture
+  // assembles out of the waves: drawn in symbols that gently shimmer, dense where the
+  // picture is dark and light where it is light. The symbols take the picture's
+  // colours (fixed in place) and the title runs around the edge like a sign.
+  // Near the song's end the picture dissolves back into waves, and the next song's
+  // picture assembles in its place.
+  //
+  // Optional per track: accent is a transparent PNG (same size as the picture) whose
+  // opaque pixels are drawn with dense symbols in accentColor, for thin details
+  // (like a tattoo) that would otherwise vanish at symbol size.
+
+  const TRACKS = [
+    { title: 'Position Famous - Frost Children',
+      audio: 'tracks/position-famous.mp3', image: 'tracks/position-famous.webp',
+      accent: 'tracks/position-famous-accent.png', accentColor: '#b4554a' },
+    { title: 'Power Trip - Jennie', audio: 'tracks/power-trip.mp3', image: 'tracks/power-trip.webp' },
+    { title: 'Dorephin Shopping Center - Azikazin Magic World', audio: 'tracks/dorephin.mp3', image: 'tracks/dorephin.webp' },
+  ];
+
+  // symbol size: as small as 4px, but big screens get slightly larger symbols so the
+  // number of symbols (and the work per frame) stays about the same in any window
+  const MIN_FONT_PX = 4, MAX_CELLS = 120000;
+  const fontFor = px => `${px}px Menlo, Consolas, "Courier New", monospace`;
+  let FONT_PX = MIN_FONT_PX;
+  const SIGN_FONT = '300 15px "Helvetica Neue", Helvetica, Arial, sans-serif';
+  const SIGN_INSET = 16;       // distance of the title's path from the screen edge
+  const CORNER = 70;           // wide corners so the title turns smoothly
+  const RAMP = ' .:-=+*#%@';
+
+  const canvas = document.getElementById('c'), g = canvas.getContext('2d');
+  const hint = document.getElementById('hint');
+  const textLayer = document.createElement('canvas'), tg = textLayer.getContext('2d');
+  const colorLayer = document.createElement('canvas'), cg = colorLayer.getContext('2d');
+  const picLayer = document.createElement('canvas'), pg = picLayer.getContext('2d');
+  const lumLayer = document.createElement('canvas'), lg = lumLayer.getContext('2d', { willReadFrequently: true });
+  let W, H, dpr, cols, rows, cw, ch;
+  let lum = new Float32Array(0);   // picture brightness per character cell, 0..1
+  let picMask = new Float32Array(0);   // 1 inside the picture, fading to 0 at its inner edges
+  let picRect = [0, 0, 0, 0];      // where the picture sits on screen (CSS px): x, y, w, h
+
+  const load = src => { if (!src) return null; const im = new Image(); im.src = src; return im; };
+  const images = TRACKS.map(t => load(t.image));
+  const accents = TRACKS.map(t => load(t.accent));
+  const ready = im => im && im.complete && im.naturalWidth;
+  let current = Math.floor(Math.random() * TRACKS.length);   // the first song, picked at random
+  let started = false;         // has a song been started?
+  let colorAmt = 0;            // 0 = black symbols, 1 = picture colours
+
+  // where the picture goes in a w x h area: filling it, centred, like object-fit: cover
+  function fit(w, h, im) {
+    const s = Math.max(w / im.naturalWidth, h / im.naturalHeight);
+    const iw = im.naturalWidth * s, ih = im.naturalHeight * s;
+    return [(w - iw) / 2, (h - ih) / 2, iw, ih];
+  }
+  const place = (ctx, w, h, im) => ctx.drawImage(im, ...fit(w, h, im));
+
+  const CHROMA_INK = 0.55;     // how much strong colour adds density
+  const DETAIL = 3.2;           // how strongly local contrast is boosted (1 = none)
+  // separable box blur of a cols x rows array
+  function boxBlur(a, w, h, R) {
+    const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0, n = 0;
+      for (let q = Math.max(0, x - R); q <= Math.min(w - 1, x + R); q++) { s += a[y * w + q]; n++; }
+      tmp[y * w + x] = s / n;
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0, n = 0;
+      for (let q = Math.max(0, y - R); q <= Math.min(h - 1, y + R); q++) { s += tmp[q * w + x]; n++; }
+      out[y * w + x] = s / n;
+    }
+    return out;
+  }
+
+  function paintPicture() {
+    const im = images[current];
+    pg.setTransform(1, 0, 0, 1, 0, 0);
+    pg.clearRect(0, 0, picLayer.width, picLayer.height);
+    lum = new Float32Array(cols * rows).fill(1);
+    picMask = new Float32Array(cols * rows);
+    if (!ready(im)) return;
+
+    // which cells the picture covers; it fades into the pond along any edge that
+    // isn't the edge of the screen
+    picRect = fit(W, H, im);
+    const [x0, y0, pw, ph] = picRect, x1 = x0 + pw, y1 = y0 + ph;
+    const fade = 0.08 * Math.min(pw, ph);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const cx = (c + 0.5) * cw, cy = (r + 0.5) * ch;
+      if (cx < x0 || cx > x1 || cy < y0 || cy > y1) continue;
+      let d = Infinity;
+      if (x0 > 1) d = Math.min(d, cx - x0);
+      if (x1 < W - 1) d = Math.min(d, x1 - cx);
+      if (y0 > 1) d = Math.min(d, cy - y0);
+      if (y1 < H - 1) d = Math.min(d, y1 - cy);
+      let m = Math.min(1, d / fade);
+      picMask[r * cols + c] = m * m * (3 - 2 * m);
+    }
+
+    // slightly deeper colours so pale areas still read against white
+    pg.filter = 'saturate(1.35) brightness(0.82) contrast(1.1)';
+    place(pg, picLayer.width, picLayer.height, im);
+    pg.filter = 'none';
+    // brightness per cell: draw the picture at one pixel per character, in screen space
+    lumLayer.width = cols; lumLayer.height = rows;
+    lg.setTransform(cols / W, 0, 0, rows / H, 0, 0);
+    place(lg, W, H, im);
+    const px = lg.getImageData(0, 0, cols, rows).data;
+    for (let i = 0; i < cols * rows; i++) {
+      const R = px[4 * i], G = px[4 * i + 1], B = px[4 * i + 2];
+      // brightness, made darker for strong colours so vivid areas (lime, yellow, pink)
+      // get dense symbols instead of washing out like white
+      const chroma = (Math.max(R, G, B) - Math.min(R, G, B)) / 255;
+      lum[i] = Math.max(0, (0.299 * R + 0.587 * G + 0.114 * B) / 255 - CHROMA_INK * chroma);
+    }
+    // local contrast: exaggerate small differences from the surroundings, so pale
+    // details (like light lettering on a light sky) still stand out in symbols
+    const RAD = Math.max(2, Math.round(cols / 90));
+    const blur = boxBlur(lum, cols, rows, RAD);
+    for (let i = 0; i < cols * rows; i++) {
+      lum[i] = Math.min(1, Math.max(0, blur[i] + DETAIL * (lum[i] - blur[i])));
+    }
+
+    // accent: dense symbols, and its colour painted into the picture
+    const ac = accents[current];
+    if (ready(ac)) {
+      lg.clearRect(0, 0, W, H);
+      place(lg, W, H, ac);
+      const apx = lg.getImageData(0, 0, cols, rows).data;
+      for (let i = 0; i < cols * rows; i++) if (apx[4 * i + 3] > 50) lum[i] = Math.min(lum[i], 0.04);
+      const tint = document.createElement('canvas');
+      tint.width = picLayer.width; tint.height = picLayer.height;
+      const tc = tint.getContext('2d');
+      place(tc, tint.width, tint.height, ac);
+      tc.globalCompositeOperation = 'source-in';
+      tc.fillStyle = TRACKS[current].accentColor || '#000';
+      tc.fillRect(0, 0, tint.width, tint.height);
+      pg.drawImage(tint, 0, 0);
+    }
+  }
+  [...images, ...accents].forEach(im => im && im.addEventListener('load', () => paintPicture()));
+
+  function size() {
+    dpr = window.devicePixelRatio || 1;
+    W = innerWidth; H = innerHeight;
+    for (const cv of [canvas, textLayer, colorLayer, picLayer]) {
+      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    }
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    tg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    FONT_PX = Math.max(MIN_FONT_PX, Math.round(2 * Math.sqrt(W * H / (0.6 * MAX_CELLS))) / 2);
+    tg.font = fontFor(FONT_PX); tg.textBaseline = 'top'; tg.fillStyle = '#000';
+    cw = tg.measureText('M').width; ch = FONT_PX;
+    cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+    scaleX = 64 / Math.max(80, cols);
+    paintPicture();
+    layoutSign();
+  }
+
+  // ---------------------------------------------------------------- sign
+  // The title, repeated, runs clockwise along a rounded rectangle just inside the edge.
+  let sign = null;             // {glyphs: [{ch, w}], extra, P}
+  let signOffset = 0, signAmt = 0;
+
+  function perimeterPoint(s) {
+    // s is arc length from the top-left; returns [x, y, angle]
+    const m = SIGN_INSET, R = CORNER;
+    const a = W - 2 * m - 2 * R, b = H - 2 * m - 2 * R, q = Math.PI * R / 2;
+    const segs = [a, q, b, q, a, q, b, q];
+    let i = 0;
+    while (s > segs[i]) { s -= segs[i]; i = (i + 1) % 8; }
+    const L = m + R, Rr = W - m - R, T = m + R, B = H - m - R;
+    switch (i) {
+      case 0: return [L + s, m, 0];
+      case 1: { const th = s / R; return [Rr + R * Math.sin(th), T - R * Math.cos(th), th]; }
+      case 2: return [W - m, T + s, Math.PI / 2];
+      case 3: { const th = s / R; return [Rr + R * Math.cos(th), B + R * Math.sin(th), Math.PI / 2 + th]; }
+      case 4: return [Rr - s, H - m, Math.PI];
+      case 5: { const th = s / R; return [L - R * Math.sin(th), B + R * Math.cos(th), Math.PI + th]; }
+      case 6: return [m, B - s, 1.5 * Math.PI];
+      default: { const th = s / R; return [L - R * Math.cos(th), T - R * Math.sin(th), 1.5 * Math.PI + th]; }
+    }
+  }
+
+  function layoutSign() {
+    const m = SIGN_INSET, R = CORNER;
+    const P = 2 * (W - 2 * m - 2 * R) + 2 * (H - 2 * m - 2 * R) + 2 * Math.PI * R;
+    g.font = SIGN_FONT;
+    const glyphs = [...(TRACKS[current].title + '     ')].map(c => ({ ch: c, w: g.measureText(c).width }));
+    const unitW = glyphs.reduce((s, q) => s + q.w, 0);
+    const n = Math.max(1, Math.round(P / unitW));
+    // stretch the spacing a touch so n copies close the loop exactly, with no seam
+    const extra = (P - n * unitW) / (n * glyphs.length);
+    const all = [];
+    for (let k = 0; k < n; k++) all.push(...glyphs);
+    sign = { glyphs: all, extra, P };
+  }
+
+  function drawSign() {
+    if (!sign || signAmt < 0.01) return;
+    // semi-opaque band behind the title, following the same rounded path
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.globalAlpha = 0.72 * signAmt;
+    g.strokeStyle = '#fff'; g.lineWidth = 22;
+    g.beginPath();
+    g.roundRect(SIGN_INSET, SIGN_INSET, W - 2 * SIGN_INSET, H - 2 * SIGN_INSET, CORNER);
+    g.stroke();
+    g.font = SIGN_FONT; g.fillStyle = '#000'; g.textBaseline = 'middle';
+    g.globalAlpha = signAmt;
+    let s = signOffset;
+    for (const q of sign.glyphs) {
+      const mid = ((s + q.w / 2) % sign.P + sign.P) % sign.P;
+      const [x, y, th] = perimeterPoint(mid);
+      const c = Math.cos(th), sn = Math.sin(th);
+      g.setTransform(dpr * c, dpr * sn, -dpr * sn, dpr * c, dpr * x, dpr * y);
+      g.fillText(q.ch, -q.w / 2, 0);
+      s += q.w + sign.extra;
+    }
+    g.globalAlpha = 1;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  // ---------------------------------------------------------------- audio
+  let actx = null, analyser = null, freq = null, playing = false;
+  const media = new Audio();
+  media.preload = 'none';
+
+  // Between songs the screen is a pond of ripples. A song's picture assembles out of
+  // the waves when it starts, and dissolves back into them in its last few seconds.
+  const ASSEMBLE_S = 5;        // seconds for a picture to form
+  const DISSOLVE_S = 6;        // seconds before a song ends that its picture starts to melt
+  let pictureAmt = 0;          // 0 = waves, 1 = picture
+
+  function nextTrack() {
+    let i = Math.floor(Math.random() * TRACKS.length);
+    if (TRACKS.length > 1 && i === current) i = (i + 1) % TRACKS.length;
+    current = i;
+    media.src = TRACKS[i].audio;
+    paintPicture();
+    layoutSign();
+  }
+  media.addEventListener('ended', () => { skipping = false; media.volume = 1; nextTrack(); media.play(); });
+
+  // double tap / double click: dissolve quickly, fading the song out, then the next song
+  const SKIP_S = 1.2;
+  let skipping = false;
+  function skip() {
+    if (!started || skipping) return;
+    skipping = true;
+  }
+  function finishSkip() {
+    skipping = false;
+    media.volume = 1;
+    nextTrack();
+    actx.resume(); media.play(); playing = true;
+    hint.style.opacity = 0;
+  }
+
+  function toggle() {
+    if (playing) { media.pause(); playing = false; }
+    else { actx.resume(); media.play(); playing = true; }
+    hint.style.opacity = playing ? 0 : 1;
+  }
+
+  // one tap plays / pauses (after a short wait, in case it's a double tap); two skip
+  const DOUBLE_MS = 300;
+  let lastTap = 0, tapTimer = 0, ignoreUntil = 0;
+  addEventListener('click', () => {
+    const now = performance.now();
+    if (now < ignoreUntil) return;
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      analyser = actx.createAnalyser();
+      analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0.5;
+      freq = new Uint8Array(analyser.frequencyBinCount);
+      actx.createMediaElementSource(media).connect(analyser);
+      analyser.connect(actx.destination);
+      media.src = TRACKS[current].audio;
+      started = true;
+      toggle();                       // the very first tap starts right away
+      ignoreUntil = now + DOUBLE_MS;  // so a double tap here doesn't also skip
+      return;
+    }
+    if (now - lastTap < DOUBLE_MS) {
+      clearTimeout(tapTimer); lastTap = 0;
+      skip();
+      return;
+    }
+    lastTap = now;
+    tapTimer = setTimeout(toggle, DOUBLE_MS);
+  });
+
+  // average spectrum level (0..1) between two frequencies in Hz
+  function band(lo, hi) {
+    const hz = actx.sampleRate / analyser.fftSize;
+    const a = Math.max(0, Math.floor(lo / hz)), b = Math.min(freq.length - 1, Math.ceil(hi / hz));
+    let s = 0;
+    for (let i = a; i <= b; i++) s += freq[i];
+    return s / ((b - a + 1) * 255);
+  }
+  // envelope follower: quick to rise, slower to fall
+  const follow = (v, target, dt, up, down) => v + (target - v) * Math.min(1, dt * (target > v ? up : down));
+
+  // ---------------------------------------------------------------- ripples
+  const pond = [];             // ambient drops on the pond: {x, y, t0, a}
+  let scaleX = 0.5;            // world units per column; set so the screen spans ~64 units
+  // 3D light for shading the pond, and the half vector for its glints (viewer above)
+  const L3 = [-0.55, -0.45, 0.7], L3n = Math.hypot(...L3);
+  const px3 = L3[0] / L3n, py3 = L3[1] / L3n, pz3 = L3[2] / L3n;
+  const Hn = Math.hypot(px3, py3, pz3 + 1);
+  const hx = px3 / Hn, hy = py3 / Hn, hz = (pz3 + 1) / Hn;
+  const K = 1.1;               // ring wavenumber of the pond's two continuous sources
+  let phase = 0, nextRain = 0;
+
+  // slope of a spreading ripple ring at (x, y); adds into acc[0], acc[1]
+  function ringSlope(d, x, y, acc) {
+    const rx = x - d.x, ry = y - d.y, rr = Math.hypot(rx, ry) || 1e-6, f = rr - d.R;
+    if (f > 5 || f < -22) return;
+    const G = Math.exp(-f * f / 40);
+    const dv = d.env * G * (-1.5 * Math.sin(1.5 * f) - (f / 20) * Math.cos(1.5 * f));
+    acc[0] += dv * rx / rr; acc[1] += dv * ry / rr;
+  }
+
+  // per-cell order in which the picture assembles: a soft front spreading from the
+  // centre, with just a little randomness so the edge isn't perfectly round
+  let order = new Float32Array(0);
+  function makeOrder() {
+    order = new Float32Array(cols * rows);
+    const R = Math.hypot(W / 2, H / 2);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      order[r * cols + c] = Math.hypot((c + 0.5) * cw - W / 2, (r + 0.5) * ch - H / 2) / R + 0.08 * Math.random();
+    }
+  }
+
+  let bassS = 0, levelS = 0, prev = 0;
+  const acc = [0, 0];
+  let pondGrid = new Float32Array(0);
+
+  function frame(ms) {
+    const t = ms / 1000, dt = Math.min(0.1, t - prev); prev = t;
+    const sy = scaleX * ch / cw;
+    if (order.length !== cols * rows) makeOrder();
+
+    if (analyser && playing) {
+      analyser.getByteFrequencyData(freq);
+      const b = band(30, 150), lv = band(30, 6000);
+      bassS = follow(bassS, b, dt, 25, 6);
+      levelS = follow(levelS, lv, dt, 8, 2);
+    } else {
+      bassS = follow(bassS, 0, dt, 0, 2); levelS = follow(levelS, 0, dt, 0, 2);
+    }
+
+    // the pond: ambient drops while any of it is showing
+    const pondShowing = pictureAmt < 1 || picRect[2] < W - 1 || picRect[3] < H - 1;
+    if (pondShowing && t > nextRain) {
+      pond.push({ x: (Math.random() - 0.5) * cols * scaleX * 0.85,
+                  y: (Math.random() - 0.5) * rows * sy * 0.85, t0: t, a: 0.7 + 0.5 * Math.random() });
+      if (pond.length > 5) pond.shift();
+      nextRain = t + 0.7 + Math.random() - 0.4 * levelS;
+    }
+    while (pond.length && t - pond[0].t0 > 4.5) pond.shift();
+    phase += dt * (2.2 + 3 * levelS);
+
+    // waves <-> picture: assemble while a song plays, dissolve near its end
+    const ending = media.duration && media.duration - media.currentTime < DISSOLVE_S;
+    const want = started && !ending && !skipping ? 1 : 0;
+    if (playing || want === 0) {
+      const rate = dt / (want ? ASSEMBLE_S : skipping ? SKIP_S : DISSOLVE_S * 0.8);
+      pictureAmt = want ? Math.min(1, pictureAmt + rate) : Math.max(0, pictureAmt - rate);
+    }
+    if (skipping) {
+      media.volume = Math.max(0, Math.min(1, pictureAmt));
+      if (pictureAmt <= 0) finishSkip();
+    }
+    colorAmt = follow(colorAmt, pictureAmt, dt, 3, 3);
+    signAmt = follow(signAmt, pictureAmt > 0.6 ? 1 : 0, dt, 1.5, 1.5);
+    signOffset += dt * (38 + 60 * levelS);
+
+    const pondLive = pond.map(d => ({ x: d.x, y: d.y, R: 10 * (t - d.t0), env: d.a * Math.exp(-(t - d.t0) * 0.8) }));
+    const srcs = [0, 1].map(k => [14 * Math.sin(0.13 * t + k * 3.1), 8 * Math.cos(0.09 * t + k * 2.3)]);
+    const A = 1.6 + 1.4 * bassS;
+    const shimmer = 0.05 + 0.06 * levelS;      // gentle movement, a bit livelier when loud
+    // how far the assembling front has spread (eased in and out)
+    const front = pictureAmt * pictureAmt * (3 - 2 * pictureAmt) * 1.75 - 0.05;
+
+    // the pond is smooth, so work it out on every other row and column and blend
+    const needPond = pictureAmt < 1 || !ready(images[current]);
+    const gc = (cols >> 1) + 2, gr = (rows >> 1) + 2;
+    if (needPond) {
+      if (pondGrid.length !== gc * gr) pondGrid = new Float32Array(gc * gr);
+      for (let j = 0; j < gr; j++) {
+        const y = (2 * j - rows / 2) * sy, xOff = 1.4 * Math.sin(0.09 * y + 0.23 * t);
+        for (let i = 0; i < gc; i++) {
+          const x = (2 * i - cols / 2) * scaleX;
+          const wx = x + xOff, wy = y + 1.4 * Math.sin(0.08 * x - 0.2 * t);
+          acc[0] = 0; acc[1] = 0;
+          for (const [sx0, sy0] of srcs) {
+            const rx = wx - sx0, ry = wy - sy0, rr = Math.hypot(rx, ry) || 1e-6;
+            const q = 1 / (1 + 0.06 * rr), arg = K * rr - phase;
+            const dzdr = A * q * (-K * Math.sin(arg) - 0.06 * q * Math.cos(arg));
+            acc[0] += dzdr * rx / rr; acc[1] += dzdr * ry / rr;
+          }
+          for (const d of pondLive) ringSlope(d, wx, wy, acc);
+          // lit from the upper left, with glints
+          const n = Math.hypot(acc[0], acc[1], 1);
+          const nx = -acc[0] / n, ny = -acc[1] / n, nz = 1 / n;
+          const diff = Math.max(0, nx * px3 + ny * py3 + nz * pz3);
+          let spec = Math.max(0, nx * hx + ny * hy + nz * hz);
+          spec *= spec; spec *= spec; spec *= spec; spec *= spec; spec *= spec; spec *= spec;
+          pondGrid[j * gc + i] = spec > 0.8 ? 0.1 : 0.3 + 0.7 * Math.max(0, 1 - (0.04 + 0.9 * diff * diff + 0.8 * spec));
+        }
+      }
+    }
+
+    // 1. draw the symbols in black
+    tg.clearRect(0, 0, W, H);
+    for (let r = 0; r < rows; r++) {
+      const y = (r - rows / 2) * sy;
+      const j = r >> 1, fy = (r & 1) * 0.5;
+      let s = '';
+      for (let c = 0; c < cols; c++) {
+        const x = (c - cols / 2) * scaleX;
+        const idx = r * cols + c;
+        // how assembled this cell is: 0 = pond, 1 = picture
+        let k = (front - order[idx]) / 0.6;      // wide, soft blend between pond and picture
+        k = k <= 0 ? 0 : k >= 1 ? 1 : k * k * (3 - 2 * k);
+        k *= picMask[idx];                       // outside the picture it stays pond
+
+        let ink = 0;
+        if (k < 1) {
+          const i = c >> 1, fx = (c & 1) * 0.5, g0 = j * gc + i, g1 = g0 + gc;
+          const pondInk = (1 - fy) * ((1 - fx) * pondGrid[g0] + fx * pondGrid[g0 + 1]) +
+                          fy * ((1 - fx) * pondGrid[g1] + fx * pondGrid[g1 + 1]);
+          ink += (1 - k) * pondInk;
+        }
+        if (k > 0) {
+          // picture: dense symbols where it is dark
+          let p = 1 - lum[idx];
+          // gentle shimmer, mostly in the darker symbols so pale areas stay calm
+          p += shimmer * (0.25 + 0.75 * p) * (Math.sin(0.9 * x + 0.5 * y - 2.1 * t) * Math.sin(0.6 * y - 0.4 * x + 1.7 * t));
+          // stretch the tones a little, and keep pale areas from going near-white
+          p = 0.2 + 0.8 * Math.min(1, Math.max(0, (p - 0.08) * 1.35));
+          ink += k * p;
+        }
+        s += RAMP[Math.min(RAMP.length - 1, Math.floor(ink * RAMP.length))];
+      }
+      tg.fillText(s, 0, r * ch);
+    }
+
+    // 2. compose: black symbols, then the same symbols filled with the picture
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const [rx0, ry0, rw, rh] = picRect.map(v => v * dpr);
+    // outside the picture: black symbols
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, canvas.width, canvas.height);
+    g.rect(rx0, ry0, rw, rh);
+    g.clip('evenodd');
+    g.drawImage(textLayer, 0, 0);
+    g.restore();
+    // inside: black symbols fading into the same symbols filled with the picture
+    g.save();
+    g.beginPath();
+    g.rect(rx0, ry0, rw, rh);
+    g.clip();
+    if (colorAmt < 0.999) { g.globalAlpha = 1 - colorAmt; g.drawImage(textLayer, 0, 0); }
+    if (colorAmt > 0.001) {
+      cg.globalCompositeOperation = 'copy';
+      cg.drawImage(textLayer, 0, 0);
+      cg.globalCompositeOperation = 'source-in';
+      cg.drawImage(picLayer, 0, 0);
+      g.globalAlpha = colorAmt;
+      g.drawImage(colorLayer, 0, 0);
+    }
+    g.restore();
+
+    // 3. the title, running around the edge
+    drawSign();
+    requestAnimationFrame(frame);
+  }
+
+  size();
+  addEventListener('resize', size);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
