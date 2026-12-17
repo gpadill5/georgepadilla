@@ -14,4 +14,5 @@ cascade:
   show_comments: false
 ---
 
+<!--more-->
 <p class="wave-link"><a href="/wave/">(music I love)</a></p>
