@@ -55,17 +55,42 @@
   // symbol size: as small as 4px, but big screens get slightly larger symbols so the
   // number of symbols (and the work per frame) stays about the same in any window
   const MIN_FONT_PX = 5.5, MAX_CELLS = 75000;
-  const VIDEO_MAX_CELLS = 150000;
-  const VIDEO_FONT = 0.55;      // music videos get finer symbols (more of them), for more detail
   const fontFor = px => `${px}px Menlo, Consolas, "Courier New", monospace`;
   let FONT_PX = MIN_FONT_PX;
-  let sizedFine = false;       // sized for a music video?
   const SIGN_FONT = '300 15px "Helvetica Neue", Helvetica, Arial, sans-serif';
   const BAND = 22;             // width of the white band along the screen edge
   const SIGN_INSET = BAND / 2; // the title runs down the middle of that band
   const CORNER = 28;           // corner radius of the title's path: wide enough that letters
                                // turning the corner don't crowd into each other
   const RAMP = ' .:-=+*#%@';
+  // Where the picture has an edge inside a symbol's cell, the symbol is picked for its shape
+  // as well as its darkness (a diagonal edge gets / or \, a vertical one |, ...): each cell
+  // is looked at as 2 x 3 parts, and each symbol's ink in those parts is measured once.
+  const SHAPES = "/\\|_-~^v<>()[]'\",.:;!=+";
+  const CANDIDATES = SHAPES + RAMP;          // (a ramp symbol winning means: no special shape)
+  const EDGE = 0.4;            // how uneven a cell must be (as a share of the darkest symbol's ink)
+  let SIG = null, RAMP_COV = null;           // each candidate's ink in the 6 parts; each ramp symbol's ink
+  let shapes = new Uint8Array(0);            // per cell: 0, or 1 + which SHAPES symbol
+  function glyphInk() {
+    const P = 48, cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true });
+    x.font = fontFor(P);
+    const w = Math.ceil(x.measureText('M').width), h = P;
+    cv.width = w; cv.height = h;
+    x.font = fontFor(P); x.textBaseline = 'top'; x.fillStyle = '#000';
+    const ink = sym => {
+      x.clearRect(0, 0, w, h); x.fillText(sym, 0, 0);
+      const d = x.getImageData(0, 0, w, h).data, v = new Float32Array(6);
+      for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+        v[Math.min(2, (yy * 3 / h) | 0) * 2 + Math.min(1, (xx * 2 / w) | 0)] += d[(yy * w + xx) * 4 + 3] / 255;
+      }
+      for (let j = 0; j < 6; j++) v[j] /= w * h / 6;
+      return v;
+    };
+    SIG = new Float32Array(CANDIDATES.length * 6);
+    [...CANDIDATES].forEach((sym, k) => SIG.set(ink(sym), k * 6));
+    RAMP_COV = Float32Array.from([...RAMP], sym => ink(sym).reduce((a, b) => a + b) / 6);
+  }
+  glyphInk();
 
   const canvas = document.getElementById('c'), g = canvas.getContext('2d');
   const hint = document.getElementById('hint');
@@ -140,7 +165,6 @@
   const CORE = 0.08;            // differences smaller than this (grain) aren't boosted
   const VIDEO_CORE = 0.12;     // ... for music videos
   const VIDEO_MAX_GAIN = 3.5;   // the most a video frame's brightness range is stretched (auto levels)
-  const VIDEO_UNDER = 0.35;     // music videos: opacity of the picture drawn faintly behind the symbols
   const VIDEO_CURVE = 1;        // overall contrast (S-curve) for music videos, 0..1
   const VIDEO_KEEP = 0.65;      // time averaging: how much of the previous frames each new one keeps
   // separable box blur of a cols x rows array, as a sliding window: a running sum gains
@@ -219,8 +243,9 @@
     // (for video, a dim, flat shot can only be stretched so far: past that it's mostly
     // camera noise being stretched, so the scene stays dim and dense instead)
     const [lo, hi] = percentiles(out, 0.02, 0.98);
+    let gain = 1;
     if (hi - lo > 0.05) {
-      const k = Math.min(1 / (hi - lo), maxGain || Infinity);
+      const k = gain = Math.min(1 / (hi - lo), maxGain || Infinity);
       for (let i = 0; i < n; i++) { const v = (out[i] - lo) * k; out[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
     }
     // local contrast: exaggerate small differences from the surroundings, so pale
@@ -237,35 +262,96 @@
       // overall contrast: an S-curve that darkens darks and lightens lights (curve 0..1)
       out[i] = curve ? v + curve * (v * v * (3 - 2 * v) - v) : v;
     }
+    return gain * Math.min(detail, 2);   // (roughly how much a small difference was magnified)
+  }
+
+  // the shaped symbols: sub holds the picture at 2 x 3 pixels per cell (RGBA); lum is the
+  // cells' final brightness, and gain how much small differences were magnified getting there
+  function computeShapes(sub, lum, cols, rows, gain, chromaInk, sig, rampCov, nShapes, edge, out) {
+    const sw = cols * 2, nC = sig.length / 6, nR = rampCov.length, t = new Float32Array(6);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      out[i] = 0;
+      let m = 0;
+      for (let j = 0; j < 6; j++) {
+        const q = ((r * 3 + (j >> 1)) * sw + c * 2 + (j & 1)) * 4;
+        const R = sub[q], G = sub[q + 1], B = sub[q + 2];
+        const chroma = (Math.max(R, G, B) - Math.min(R, G, B)) / 255;
+        t[j] = Math.max(0, (0.299 * R + 0.587 * G + 0.114 * B) / 255 - chromaInk * chroma);
+        m += t[j];
+      }
+      m /= 6;
+      // each part's brightness, as the cell's own brightness plus its (magnified) difference,
+      // then the ink the frame would draw for it (same tones as the drawing loop)
+      let lo = 9, hi = -9;
+      for (let j = 0; j < 6; j++) {
+        let v = lum[i] + gain * (t[j] - m); v = v < 0 ? 0 : v > 1 ? 1 : v;
+        const p = 0.27 + 0.73 * Math.min(1, Math.max(0, (0.92 - v) * 1.45));
+        const cv = rampCov[Math.min(nR - 1, (p * nR) | 0)];
+        t[j] = cv; if (cv < lo) lo = cv; if (cv > hi) hi = cv;
+      }
+      if (hi - lo < edge) continue;            // flat: the usual symbol
+      let best = Infinity, bk = 0;
+      for (let k = 0; k < nC; k++) {
+        let e = 0;
+        for (let j = 0; j < 6; j++) { const d = t[j] - sig[k * 6 + j]; e += d * d; }
+        if (e < best) { best = e; bk = k; }
+      }
+      if (bk < nShapes) out[i] = bk + 1;
+    }
+  }
+  // the picture at 2 x 3 pixels per cell (drawn small on the graphics card, then read back)
+  const subGpu = document.createElement('canvas'), sgg = subGpu.getContext('2d');
+  const subCpu = document.createElement('canvas'), scc = subCpu.getContext('2d', { willReadFrequently: true });
+  function sampleSub(im) {
+    const sw = cols * 2, sh = rows * 3;
+    if (subGpu.width !== sw || subGpu.height !== sh) { subGpu.width = subCpu.width = sw; subGpu.height = subCpu.height = sh; }
+    sgg.setTransform(1, 0, 0, 1, 0, 0); sgg.clearRect(0, 0, sw, sh);
+    sgg.setTransform(sw / W, 0, 0, sh / H, 0, 0);
+    place(sgg, W, H, im);
+    scc.clearRect(0, 0, sw, sh);
+    scc.drawImage(subGpu, 0, 0);
+    return scc.getImageData(0, 0, sw, sh).data;
   }
 
   // A music video's frames are turned into brightness off the main thread, in a worker
   // (the same code, sent to it as text), so the frames keep coming while it works.
   // Without workers it's done here instead.
   let lumWorker = null, lumBusy = false, lumJob = 0;
-  const vidSmall = document.createElement('canvas'), vg = vidSmall.getContext('2d');
   try {
     const code = `let blurTmp = new Float32Array(0), blurOut = blurTmp; const HIST = new Uint32Array(1024);
-      ${boxBlur}\n${percentiles}\n${computeLum}
+      ${boxBlur}\n${percentiles}\n${computeLum}\n${computeShapes}
       let prev = null, prevJob = -1;   // the frames so far (for time averaging), per song and size
       onmessage = e => { const d = e.data, out = new Float32Array(d.cols * d.rows);
         const fresh = !prev || prevJob !== d.job || prev.length !== out.length;
         if (fresh) { prev = new Float32Array(out.length); prevJob = d.job; }
-        computeLum(new Uint8ClampedArray(d.px), out, d.cols, d.rows, d.detail, d.chromaInk, d.core, fresh ? null : prev, d.keep, d.maxGain, d.curve);
+        // each cell's colour: the average of its 2 x 3 parts
+        const sub = new Uint8ClampedArray(d.sub), px = new Uint8ClampedArray(out.length * 4), sw = d.cols * 2;
+        for (let r = 0; r < d.rows; r++) for (let c = 0; c < d.cols; c++) {
+          const o = (r * d.cols + c) * 4;
+          for (let k = 0; k < 3; k++) {
+            let a = 0;
+            for (let j = 0; j < 6; j++) a += sub[((r * 3 + (j >> 1)) * sw + c * 2 + (j & 1)) * 4 + k];
+            px[o + k] = a / 6;
+          }
+          px[o + 3] = 255;
+        }
+        const gain = computeLum(px, out, d.cols, d.rows, d.detail, d.chromaInk, d.core, fresh ? null : prev, d.keep, d.maxGain, d.curve);
+        const shp = new Uint8Array(out.length);
+        computeShapes(sub, out, d.cols, d.rows, gain, d.chromaInk, d.sig, d.rampCov, d.nShapes, d.edge, shp);
         if (fresh) {   // (start the average from this frame's own brightness)
-          const px = new Uint8ClampedArray(d.px);
           for (let i = 0, q = 0; i < out.length; i++, q += 4) {
             const R = px[q], G = px[q + 1], B = px[q + 2], chroma = (Math.max(R, G, B) - Math.min(R, G, B)) / 255;
             prev[i] = Math.max(0, (0.299 * R + 0.587 * G + 0.114 * B) / 255 - d.chromaInk * chroma);
           }
         }
-        postMessage({ job: d.job, cols: d.cols, rows: d.rows, lum: out.buffer }, [out.buffer]); };`;
+        postMessage({ job: d.job, cols: d.cols, rows: d.rows, lum: out.buffer, shapes: shp.buffer }, [out.buffer, shp.buffer]); };`;
     lumWorker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
     lumWorker.onmessage = e => {
       const d = e.data;
       lumBusy = false;
       // (dropped if the screen was resized or the song changed meanwhile)
-      if (d.job === lumJob && d.cols === cols && d.rows === rows) lum = new Float32Array(d.lum);
+      if (d.job === lumJob && d.cols === cols && d.rows === rows) { lum = new Float32Array(d.lum); shapes = new Uint8Array(d.shapes); }
     };
     lumWorker.onerror = () => { lumWorker = null; lumBusy = false; };
   } catch (e) { lumWorker = null; }
@@ -280,16 +366,10 @@
     pg.filter = PIC_FILTER;
     place(pg, picLayer.width, picLayer.height, v);
     pg.filter = 'none';
-    // (shrunk on the graphics card first, so only the small copy is read back)
-    if (vidSmall.width !== cols || vidSmall.height !== rows) { vidSmall.width = cols; vidSmall.height = rows; }
-    vg.setTransform(1, 0, 0, 1, 0, 0); vg.clearRect(0, 0, cols, rows);
-    vg.setTransform(cols / W, 0, 0, rows / H, 0, 0);
-    place(vg, W, H, v);
-    lg.setTransform(1, 0, 0, 1, 0, 0); lg.clearRect(0, 0, cols, rows);
-    lg.drawImage(vidSmall, 0, 0);
-    const px = lg.getImageData(0, 0, cols, rows).data;
+    const sub = sampleSub(v);
     lumBusy = true;
-    lumWorker.postMessage({ job: lumJob, px: px.buffer, cols, rows, detail: VIDEO_DETAIL, chromaInk: CHROMA_INK, core: VIDEO_CORE, keep: VIDEO_KEEP, maxGain: VIDEO_MAX_GAIN, curve: VIDEO_CURVE }, [px.buffer]);
+    lumWorker.postMessage({ job: lumJob, sub: sub.buffer, cols, rows, sig: SIG, rampCov: RAMP_COV, nShapes: SHAPES.length,
+                            edge: EDGE * RAMP_COV[RAMP_COV.length - 1], detail: VIDEO_DETAIL, chromaInk: CHROMA_INK, core: VIDEO_CORE, keep: VIDEO_KEEP, maxGain: VIDEO_MAX_GAIN, curve: VIDEO_CURVE }, [sub.buffer]);
   }
 
   function paintPicture() {
@@ -299,7 +379,7 @@
     pg.clearRect(0, 0, picLayer.width, picLayer.height);
     if (lum.length !== cols * rows) lum = new Float32Array(cols * rows);
     cellRGB = new Uint8ClampedArray(0);
-    if (!ready(im)) { lum.fill(1); picMask = new Float32Array(cols * rows); maskKey = ''; return; }
+    if (!ready(im)) { lum.fill(1); shapes.fill(0); picMask = new Float32Array(cols * rows); maskKey = ''; return; }
 
     // which cells the picture covers; it fades into the pond along any edge that
     // isn't the edge of the screen
@@ -336,7 +416,9 @@
     const px = lg.getImageData(0, 0, cols, rows).data;
     // (gentler on video: live footage is full of fine noise that the boost turns into speckle)
     const vid = !!TRACKS[current].video;
-    computeLum(px, lum, cols, rows, vid ? VIDEO_DETAIL : DETAIL, CHROMA_INK, vid ? VIDEO_CORE : CORE, null, 0, vid ? VIDEO_MAX_GAIN : 0, vid ? VIDEO_CURVE : 0);
+    const gain = computeLum(px, lum, cols, rows, vid ? VIDEO_DETAIL : DETAIL, CHROMA_INK, vid ? VIDEO_CORE : CORE, null, 0, vid ? VIDEO_MAX_GAIN : 0, vid ? VIDEO_CURVE : 0);
+    if (shapes.length !== cols * rows) shapes = new Uint8Array(cols * rows);
+    computeShapes(sampleSub(im), lum, cols, rows, gain, CHROMA_INK, SIG, RAMP_COV, SHAPES.length, EDGE * RAMP_COV[RAMP_COV.length - 1], shapes);
 
     // a song with a sheet also needs the picture's colour per cell, so the colours can move
     // with the sheet; and how far each may brighten in its light before it pales toward white
@@ -385,16 +467,14 @@
   function size() {
     dpr = Math.min(2, window.devicePixelRatio || 1);   // (phones are 3x; 2x is plenty and much faster)
     W = innerWidth; H = innerHeight;
+    // (only when the window changed: resetting a canvas blanks it, which flashes)
     for (const cv of [canvas, textLayer, colorLayer, picLayer]) {
-      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+      const w = Math.round(W * dpr), h = Math.round(H * dpr);
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     }
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     tg.setTransform(dpr, 0, 0, dpr, 0, 0);
     FONT_PX = Math.max(MIN_FONT_PX, Math.round(2 * Math.sqrt(W * H / (0.6 * MAX_CELLS))) / 2);
-    sizedFine = !!TRACKS[current].video;
-    // (but no more symbols than still draw at 60 fps on a big screen)
-    if (sizedFine) FONT_PX = Math.max(3.5, Math.round(2 * VIDEO_FONT * FONT_PX) / 2,
-                                      Math.ceil(2 * Math.sqrt(W * H / (0.6 * VIDEO_MAX_CELLS))) / 2);
     tg.font = fontFor(FONT_PX); tg.textBaseline = 'top'; tg.fillStyle = '#000';
     cw = tg.measureText('M').width; ch = FONT_PX;
     cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
@@ -495,7 +575,6 @@
       i = drawTrack();
     }
     current = i;
-    if (!!TRACKS[i].video !== sizedFine) size();   // (sizes the symbols and repaints)
     findBeats(i); lastCT = -1;
     crests.length = 0; waveIn = 0;   // (the last picture has melted away by now)
     media.src = TRACKS[i].audio;
@@ -819,7 +898,9 @@
     // waves <-> picture: assemble while a song plays, dissolve near its end
     const ending = media.duration && media.duration - media.currentTime < DISSOLVE_S;
     const want = started && !ending && !skipping ? 1 : 0;
-    if (playing || want === 0) {
+    // (a picture only starts to form once it has loaded -- a video's first frame can take
+    // a moment -- or the part already formed would fill in all at once when it arrives)
+    if ((playing && (ready(images[current]) || want === 0)) || want === 0) {
       const rate = dt / (want ? ASSEMBLE_S : skipping ? SKIP_S : DISSOLVE_S * 0.8);
       pictureAmt = want ? Math.min(1, pictureAmt + rate) : Math.max(0, pictureAmt - rate);
     }
@@ -960,7 +1041,8 @@
           p = 0.27 + 0.73 * Math.min(1, Math.max(0, (p - 0.08) * 1.45));
           ink += k * p;
         }
-        s += RAMP[Math.min(RAMP.length - 1, Math.floor(ink * RAMP.length))];
+        const sh = k > 0.8 && !sheetOn ? shapes[idx] : 0;
+        s += sh ? SHAPES[sh - 1] : RAMP[Math.min(RAMP.length - 1, Math.floor(ink * RAMP.length))];
       }
       tg.fillText(s, 0, r * ch);
     }
@@ -982,10 +1064,6 @@
     g.beginPath();
     g.rect(rx0, ry0, rw, rh);
     g.clip();
-    // (music videos: a faint copy of the picture behind the symbols, so dark scenes can
-    // actually be dark -- symbols alone only cover about half of their cell)
-    const under = TRACKS[current].video ? VIDEO_UNDER * colorAmt : 0;
-    if (under > 0.001) { g.globalAlpha = under; g.drawImage(picLayer, 0, 0); g.globalAlpha = 1; }
     if (colorAmt < 0.999) { g.globalAlpha = 1 - colorAmt; g.drawImage(textLayer, 0, 0); }
     if (colorAmt > 0.001) {
       cg.globalCompositeOperation = 'copy';
