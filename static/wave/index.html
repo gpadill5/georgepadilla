@@ -140,6 +140,8 @@
   const CORE = 0.08;            // differences smaller than this (grain) aren't boosted
   const VIDEO_CORE = 0.12;     // ... for music videos
   const VIDEO_MAX_GAIN = 3.5;   // the most a video frame's brightness range is stretched (auto levels)
+  const VIDEO_UNDER = 0.35;     // music videos: opacity of the picture drawn faintly behind the symbols
+  const VIDEO_CURVE = 1;        // overall contrast (S-curve) for music videos, 0..1
   const VIDEO_KEEP = 0.65;      // time averaging: how much of the previous frames each new one keeps
   // separable box blur of a cols x rows array, as a sliding window: a running sum gains
   // the value entering the window and loses the one leaving, so each cell costs the same
@@ -188,7 +190,7 @@
 
   // each symbol's brightness (0..1) from the picture at one pixel per symbol (RGBA)
   // (prev, for video: the last frames' brightness, blended in to calm the grain; updated here)
-  function computeLum(px, out, cols, rows, detail, chromaInk, core, prev, keep, maxGain) {
+  function computeLum(px, out, cols, rows, detail, chromaInk, core, prev, keep, maxGain, curve) {
     const n = cols * rows;
     for (let i = 0, q = 0; i < n; i++, q += 4) {
       const R = px[q], G = px[q + 1], B = px[q + 2];
@@ -230,8 +232,10 @@
     for (let i = 0; i < n; i++) {
       const d = out[i] - blur[i], a = d < 0 ? -d : d;
       let s = (a - c0) * cs; s = s <= 0 ? 0 : s >= 1 ? 1 : s * s * (3 - 2 * s);
-      const v = blur[i] + (1 + (detail - 1) * s) * d;
-      out[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+      let v = blur[i] + (1 + (detail - 1) * s) * d;
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      // overall contrast: an S-curve that darkens darks and lightens lights (curve 0..1)
+      out[i] = curve ? v + curve * (v * v * (3 - 2 * v) - v) : v;
     }
   }
 
@@ -247,7 +251,7 @@
       onmessage = e => { const d = e.data, out = new Float32Array(d.cols * d.rows);
         const fresh = !prev || prevJob !== d.job || prev.length !== out.length;
         if (fresh) { prev = new Float32Array(out.length); prevJob = d.job; }
-        computeLum(new Uint8ClampedArray(d.px), out, d.cols, d.rows, d.detail, d.chromaInk, d.core, fresh ? null : prev, d.keep, d.maxGain);
+        computeLum(new Uint8ClampedArray(d.px), out, d.cols, d.rows, d.detail, d.chromaInk, d.core, fresh ? null : prev, d.keep, d.maxGain, d.curve);
         if (fresh) {   // (start the average from this frame's own brightness)
           const px = new Uint8ClampedArray(d.px);
           for (let i = 0, q = 0; i < out.length; i++, q += 4) {
@@ -285,7 +289,7 @@
     lg.drawImage(vidSmall, 0, 0);
     const px = lg.getImageData(0, 0, cols, rows).data;
     lumBusy = true;
-    lumWorker.postMessage({ job: lumJob, px: px.buffer, cols, rows, detail: VIDEO_DETAIL, chromaInk: CHROMA_INK, core: VIDEO_CORE, keep: VIDEO_KEEP, maxGain: VIDEO_MAX_GAIN }, [px.buffer]);
+    lumWorker.postMessage({ job: lumJob, px: px.buffer, cols, rows, detail: VIDEO_DETAIL, chromaInk: CHROMA_INK, core: VIDEO_CORE, keep: VIDEO_KEEP, maxGain: VIDEO_MAX_GAIN, curve: VIDEO_CURVE }, [px.buffer]);
   }
 
   function paintPicture() {
@@ -332,7 +336,7 @@
     const px = lg.getImageData(0, 0, cols, rows).data;
     // (gentler on video: live footage is full of fine noise that the boost turns into speckle)
     const vid = !!TRACKS[current].video;
-    computeLum(px, lum, cols, rows, vid ? VIDEO_DETAIL : DETAIL, CHROMA_INK, vid ? VIDEO_CORE : CORE, null, 0, vid ? VIDEO_MAX_GAIN : 0);
+    computeLum(px, lum, cols, rows, vid ? VIDEO_DETAIL : DETAIL, CHROMA_INK, vid ? VIDEO_CORE : CORE, null, 0, vid ? VIDEO_MAX_GAIN : 0, vid ? VIDEO_CURVE : 0);
 
     // a song with a sheet also needs the picture's colour per cell, so the colours can move
     // with the sheet; and how far each may brighten in its light before it pales toward white
@@ -978,6 +982,10 @@
     g.beginPath();
     g.rect(rx0, ry0, rw, rh);
     g.clip();
+    // (music videos: a faint copy of the picture behind the symbols, so dark scenes can
+    // actually be dark -- symbols alone only cover about half of their cell)
+    const under = TRACKS[current].video ? VIDEO_UNDER * colorAmt : 0;
+    if (under > 0.001) { g.globalAlpha = under; g.drawImage(picLayer, 0, 0); g.globalAlpha = 1; }
     if (colorAmt < 0.999) { g.globalAlpha = 1 - colorAmt; g.drawImage(textLayer, 0, 0); }
     if (colorAmt > 0.001) {
       cg.globalCompositeOperation = 'copy';

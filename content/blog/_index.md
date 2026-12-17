@@ -13,3 +13,5 @@ cascade:
   show_post_date: true
   show_comments: false
 ---
+
+<p class="wave-link"><a href="/wave/">(music I love)</a></p>
