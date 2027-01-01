@@ -540,3 +540,82 @@ body {
 .wave-link a:hover {
   color: #2d83b9;
 }
+
+/* Header ribbon: a page can set `header_ribbon:` to lay a pattern strip behind the header. */
+.site-header.has-ribbon {
+  background-color: #c0652b !important;
+  background-position: center;
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+  margin-bottom: 1.5rem !important;
+  min-height: 7.5rem;
+  opacity: 1 !important;
+  padding-bottom: 1.2rem !important;
+  padding-top: 1.2rem !important;
+}
+
+.site-header.has-ribbon .site-brand-name,
+.site-header.has-ribbon .site-links a {
+  background: rgba(120, 52, 14, 0.82);
+  border-radius: 0.3rem;
+  color: #fff7f0 !important;
+  padding: 0.15rem 0.5rem;
+}
+
+.site-header.has-ribbon .site-links a {
+  margin-left: 0.25rem;
+}
+
+.site-header.has-ribbon .home-star-icon {
+  filter: brightness(0) invert(1);
+}
+
+.site-header.has-ribbon .home-star-button {
+  background: rgba(120, 52, 14, 0.82);
+  border-radius: 50%;
+  height: 1.7rem;
+  width: 1.7rem;
+}
+
+.wagara-grid {
+  display: grid;
+  gap: 0.9rem;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 1.5rem 0;
+}
+
+.wagara-grid figure {
+  margin: 0;
+}
+
+.wagara-grid img {
+  border-radius: 0.4rem;
+  display: block;
+  height: auto;
+  width: 100%;
+}
+
+.wagara-grid figcaption {
+  color: #5b6670;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  margin-top: 0.35rem;
+}
+
+.wagara-key {
+  border-collapse: collapse;
+  margin: 1rem 0 1.5rem;
+}
+
+.wagara-key td {
+  border-bottom: 1px solid #e3edf4;
+  padding: 0.3rem 1rem 0.3rem 0;
+}
+
+@media (max-width: 40rem) {
+  .wagara-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
+.wagara-grid a { display: block; transition: transform 0.15s ease; }
+.wagara-grid a:hover { transform: translateY(-2px); }
+.wagara-print-hint { color: #5b6670; font-size: 0.9rem; margin-bottom: -0.6rem; }

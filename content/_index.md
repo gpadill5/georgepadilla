@@ -28,6 +28,7 @@ Materials Science and Engineering at Cornell University, [CAPE CryStAL](https://
 ## News
 
 <ul class="news-list">
+  <li><span class="news-date">Jan 2027</span><span><a href="/blog/happy-new-year/">Happy new year!</a></span></li>
   <li><span class="news-date">Dec 2026</span><span>Contributed talk accepted @ ACS Spring 2027</span></li>
   <li class="news-muted"><span class="news-date">Pre Dec 2026</span><span>For anything earlier, please refer to my <a href="/files/george_padilla_resume.pdf">CV</a>.</span></li>
 </ul>
