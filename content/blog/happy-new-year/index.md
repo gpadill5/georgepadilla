@@ -11,8 +11,6 @@ header_ribbon: "/img/wagara/ribbon-a15.jpg"
 summary_image: "/img/wagara/a15.jpg"
 ---
 
-Happy new year!
-
 These patterns are inspired by 和柄 (*wagara*), traditional Japanese textile patterns built from repeated motifs such as hexagons, waves and flowers. Crystals are already repeating patterns, so I wanted to see what they look like drawn the same way.
 
 Each one is a real crystal structure, viewed straight down its most symmetric direction. Looking down that axis, the atoms line up into columns, and each column becomes one flower. The number of petals is the column's coordination number: how many nearest neighbors its atoms touch. The flower changes with that count:
